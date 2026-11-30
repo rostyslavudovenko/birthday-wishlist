@@ -6,6 +6,7 @@ import CandyBurst from "../components/CandyBurst";
 import GiftCard from "../components/GiftCard";
 import MacWindow from "../components/MacWindow";
 import ReservationDialog from "../components/ReservationDialog";
+import { useWishlistData } from "../hooks/useWishlistData";
 import { supabase } from "../lib/supabase";
 import {
   releaseGift as releaseGiftRequest,
@@ -15,35 +16,27 @@ import {
   broadcastWishlistChange,
   createWishlistChannel,
 } from "../services/realtime";
-import {
-  getCachedWishlistPage,
-  refreshWishlistPage,
-  updateCachedWishlistGifts,
-} from "../services/wishlistCache";
+import { updateCachedWishlistGifts } from "../services/wishlistCache";
 import type { Gift } from "../types/gift";
-import type { Wishlist } from "../types/wishlist";
-import {
-  getVisitorToken,
-  loadReservationIds,
-  saveReservationIds,
-} from "../utils/storage";
+import { getVisitorToken, saveReservationIds } from "../utils/storage";
 
 function WishlistPage() {
   const { slug = "" } = useParams();
-  const cachedData = getCachedWishlistPage(slug);
-
-  const [wishlist, setWishlist] = useState<Wishlist | null>(
-    () => cachedData?.wishlist ?? null,
-  );
-  const [gifts, setGifts] = useState<Gift[]>(() => cachedData?.gifts ?? []);
+  const {
+    wishlist,
+    gifts,
+    setGifts,
+    reservationIds,
+    setReservationIds,
+    isLoading,
+    pageError,
+    setPageError,
+    loadWishlist,
+    retryLoading,
+  } = useWishlistData(slug);
   const [selectedGift, setSelectedGift] = useState<Gift | null>(null);
-  const [reservationIds, setReservationIds] = useState<number[]>(() =>
-    loadReservationIds(slug),
-  );
   const [visitorToken] = useState(() => getVisitorToken());
-  const [isLoading, setIsLoading] = useState(() => cachedData === null);
   const [updatingGiftId, setUpdatingGiftId] = useState<number | null>(null);
-  const [pageError, setPageError] = useState<string | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
   const [showCandyBurst, setShowCandyBurst] = useState(false);
@@ -58,71 +51,6 @@ function WishlistPage() {
   const wishlistTheme = wishlist?.theme ?? "classic";
   const wishlistVisibility = wishlist?.visibility ?? null;
   const availableCount = gifts.filter((gift) => !gift.isReserved).length;
-
-  const applyWishlistData = useCallback(
-    (data: Awaited<ReturnType<typeof refreshWishlistPage>>) => {
-      setPageError(null);
-      setWishlist(data?.wishlist ?? null);
-      setGifts(data?.gifts ?? []);
-
-      if (!data) {
-        setReservationIds([]);
-        saveReservationIds(slug, []);
-        return;
-      }
-
-      setReservationIds((currentIds) => {
-        const validIds = currentIds.filter((giftId) =>
-          data.gifts.some((gift) => gift.id === giftId && gift.isReserved),
-        );
-        saveReservationIds(slug, validIds);
-        return validIds;
-      });
-    },
-    [slug],
-  );
-
-  const loadWishlist = useCallback(async () => {
-    try {
-      const data = await refreshWishlistPage(slug);
-      applyWishlistData(data);
-    } catch (loadError) {
-      console.error("Could not load wishlist:", loadError);
-      setPageError("The wishlist could not be loaded. Please try again.");
-    }
-  }, [applyWishlistData, slug]);
-
-  useEffect(() => {
-    let isActive = true;
-
-    void refreshWishlistPage(slug)
-      .then((data) => {
-        if (!isActive) {
-          return;
-        }
-
-        applyWishlistData(data);
-      })
-      .catch((loadError: unknown) => {
-        if (!isActive) {
-          return;
-        }
-
-        console.error("Could not load wishlist:", loadError);
-        setPageError("The wishlist could not be loaded. Please try again.");
-      })
-      .finally(() => {
-        if (!isActive) {
-          return;
-        }
-
-        setIsLoading(false);
-      });
-
-    return () => {
-      isActive = false;
-    };
-  }, [applyWishlistData, slug]);
 
   useEffect(() => {
     if (!slug) {
@@ -361,13 +289,6 @@ function WishlistPage() {
     }
   };
 
-  const retryLoading = () => {
-    setIsLoading(wishlist === null);
-    void loadWishlist().finally(() => {
-      setIsLoading(false);
-    });
-  };
-
   if (isLoading) {
     return (
       <div className="wishlist-theme" data-wishlist-theme={wishlistTheme}>
@@ -432,7 +353,10 @@ function WishlistPage() {
                     ? "Try loading the wishlist again or return to the public directory."
                     : "Check the link or return to the public wishlist directory."}
                 </p>
-                <Link className="retro-button retro-button--primary retro-button--inline directory-link" to="/">
+                <Link
+                  className="retro-button retro-button--primary retro-button--inline directory-link"
+                  to="/"
+                >
                   Return home
                 </Link>
               </div>
