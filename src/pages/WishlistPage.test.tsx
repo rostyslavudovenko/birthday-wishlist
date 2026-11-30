@@ -1,11 +1,22 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { releaseGift, reserveGift } from "../services/gifts";
 import {
   getCachedWishlistPage,
   refreshWishlistPage,
+  updateCachedWishlistGifts,
   type WishlistPageData,
 } from "../services/wishlistCache";
+import type { Gift } from "../types/gift";
+import { loadReservationIds, saveReservationIds } from "../utils/storage";
 import WishlistPage from "./WishlistPage";
 
 vi.mock("../services/wishlistCache", () => ({
@@ -18,7 +29,7 @@ vi.mock("../lib/supabase", () => ({
 }));
 vi.mock("../services/realtime", () => ({
   createWishlistChannel: vi.fn(() => ({ subscribe: vi.fn() })),
-  broadcastWishlistChange: vi.fn(),
+  broadcastWishlistChange: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../services/gifts", () => ({
   reserveGift: vi.fn(),
@@ -26,13 +37,26 @@ vi.mock("../services/gifts", () => ({
 }));
 vi.mock("../utils/storage", () => ({
   getVisitorToken: vi.fn(() => "test-visitor"),
-  loadReservationIds: vi.fn(() => []),
+  loadReservationIds: vi.fn(),
   saveReservationIds: vi.fn(),
 }));
 
+const slug = "sample";
+const visitorToken = "test-visitor";
+const gift: Gift = {
+  id: 1,
+  name: "Notebook",
+  description: "A small notebook.",
+  price: "€10",
+  image: "📓",
+  storeUrl: null,
+  displayOrder: 10,
+  isReserved: false,
+};
+const reservedGift: Gift = { ...gift, isReserved: true };
 const cachedData: WishlistPageData = {
   wishlist: {
-    slug: "sample",
+    slug,
     title: "Sample Birthday Wishlist",
     ownerName: "Sample Guest",
     description: "A few birthday gift ideas.",
@@ -42,23 +66,11 @@ const cachedData: WishlistPageData = {
     giftCount: 1,
     availableCount: 1,
   },
-  gifts: [
-    {
-      id: 1,
-      name: "Notebook",
-      description: "A small notebook.",
-      price: "€10",
-      image: "📓",
-      storeUrl: null,
-      displayOrder: 10,
-      isReserved: false,
-    },
-  ],
+  gifts: [gift],
 };
-
-const refreshedData: WishlistPageData = {
+const reservedData: WishlistPageData = {
   wishlist: { ...cachedData.wishlist, availableCount: 0 },
-  gifts: cachedData.gifts.map((gift) => ({ ...gift, isReserved: true })),
+  gifts: [reservedGift],
 };
 
 function createDeferred<T>() {
@@ -69,33 +81,40 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
-afterEach(() => {
-  cleanup();
-  vi.mocked(getCachedWishlistPage).mockReset();
-  vi.mocked(refreshWishlistPage).mockReset();
-});
-
-it("renders cached gifts immediately and applies the background refresh", async () => {
-  const refresh = createDeferred<WishlistPageData>();
-  vi.mocked(getCachedWishlistPage).mockReturnValue(cachedData);
-  vi.mocked(refreshWishlistPage).mockReturnValue(refresh.promise);
-
+function renderWishlist() {
   render(
-    <MemoryRouter initialEntries={["/w/sample"]}>
+    <MemoryRouter initialEntries={[`/w/${slug}`]}>
       <Routes>
         <Route path="/w/:slug" element={<WishlistPage />} />
       </Routes>
     </MemoryRouter>,
   );
+}
 
-  const getGiftGrid = () =>
-    within(
-      screen.getByRole("region", { name: "Sample Birthday Wishlist gifts" }),
-    );
+function getGiftGrid() {
+  return within(
+    screen.getByRole("region", { name: "Sample Birthday Wishlist gifts" }),
+  );
+}
 
-  expect(refreshWishlistPage).toHaveBeenCalledWith("sample");
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getCachedWishlistPage).mockReturnValue(cachedData);
+  vi.mocked(refreshWishlistPage).mockResolvedValue(cachedData);
+  vi.mocked(loadReservationIds).mockReturnValue([]);
+});
+
+afterEach(cleanup);
+
+it("renders cached gifts immediately and applies the background refresh", async () => {
+  const refresh = createDeferred<WishlistPageData>();
+  vi.mocked(refreshWishlistPage).mockReturnValue(refresh.promise);
+
+  renderWishlist();
+
+  expect(refreshWishlistPage).toHaveBeenCalledWith(slug);
   expect(screen.queryByText("Loading wishlist...")).toBeNull();
-  expect(getGiftGrid().getByRole("heading", { name: "Notebook" })).toBeTruthy();
+  expect(getGiftGrid().getByRole("heading", { name: gift.name })).toBeTruthy();
   const chooseButton = getGiftGrid().getByRole("button", {
     name: "Choose this gift",
   });
@@ -103,7 +122,7 @@ it("renders cached gifts immediately and applies the background refresh", async 
   expect(screen.getByText("1 is still available")).toBeTruthy();
 
   await act(async () => {
-    refresh.resolve(refreshedData);
+    refresh.resolve(reservedData);
   });
 
   expect(
@@ -114,4 +133,64 @@ it("renders cached gifts immediately and applies the background refresh", async 
   });
   expect(reservedButton.matches(":disabled")).toBe(true);
   expect(screen.getByText("0 are still available")).toBeTruthy();
+});
+
+it("updates the gift, cache and local IDs after a successful reservation", async () => {
+  vi.mocked(reserveGift).mockResolvedValueOnce(true);
+  await act(async () => {
+    renderWishlist();
+  });
+
+  fireEvent.click(
+    getGiftGrid().getByRole("button", { name: "Choose this gift" }),
+  );
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByRole("textbox", { name: "Your name" }), {
+    target: { value: "Alex" },
+  });
+  await act(async () => {
+    fireEvent.click(dialog.getByRole("button", { name: "Reserve gift" }));
+  });
+
+  expect(reserveGift).toHaveBeenCalledWith(slug, gift.id, "Alex", visitorToken);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    getGiftGrid()
+      .getByRole("button", { name: "Release my reservation" })
+      .matches(":disabled"),
+  ).toBe(false);
+  expect(screen.getByText("0 are still available")).toBeTruthy();
+  expect(updateCachedWishlistGifts).toHaveBeenLastCalledWith(slug, [
+    reservedGift,
+  ]);
+  expect(saveReservationIds).toHaveBeenLastCalledWith(slug, [gift.id]);
+});
+
+it("updates the gift, cache and local IDs after releasing a reservation", async () => {
+  vi.mocked(getCachedWishlistPage).mockReturnValue(reservedData);
+  vi.mocked(refreshWishlistPage).mockResolvedValue(reservedData);
+  vi.mocked(loadReservationIds).mockReturnValue([gift.id]);
+  vi.mocked(releaseGift).mockResolvedValueOnce(true);
+  await act(async () => {
+    renderWishlist();
+  });
+
+  await act(async () => {
+    fireEvent.click(
+      getGiftGrid().getByRole("button", { name: "Release my reservation" }),
+    );
+  });
+
+  expect(releaseGift).toHaveBeenCalledWith(slug, gift.id, visitorToken);
+  expect(
+    getGiftGrid().queryByRole("button", { name: "Release my reservation" }),
+  ).toBeNull();
+  expect(
+    getGiftGrid()
+      .getByRole("button", { name: "Choose this gift" })
+      .matches(":disabled"),
+  ).toBe(false);
+  expect(screen.getByText("1 is still available")).toBeTruthy();
+  expect(updateCachedWishlistGifts).toHaveBeenLastCalledWith(slug, [gift]);
+  expect(saveReservationIds).toHaveBeenLastCalledWith(slug, []);
 });
