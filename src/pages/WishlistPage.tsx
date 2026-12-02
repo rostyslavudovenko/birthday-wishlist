@@ -1,4 +1,3 @@
-import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import AppFooter from "../components/AppFooter";
@@ -7,15 +6,11 @@ import GiftCard from "../components/GiftCard";
 import MacWindow from "../components/MacWindow";
 import ReservationDialog from "../components/ReservationDialog";
 import { useWishlistData } from "../hooks/useWishlistData";
-import { supabase } from "../lib/supabase";
+import { useWishlistRealtime } from "../hooks/useWishlistRealtime";
 import {
   releaseGift as releaseGiftRequest,
   reserveGift as reserveGiftRequest,
 } from "../services/gifts";
-import {
-  broadcastWishlistChange,
-  createWishlistChannel,
-} from "../services/realtime";
 import { updateCachedWishlistGifts } from "../services/wishlistCache";
 import type { Gift } from "../types/gift";
 import { getVisitorToken, saveReservationIds } from "../utils/storage";
@@ -41,7 +36,6 @@ function WishlistPage() {
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
   const [showCandyBurst, setShowCandyBurst] = useState(false);
 
-  const realtimeChannelRef = useRef<RealtimeChannel | null>(null);
   const candyBurstTimerRef = useRef<number | null>(null);
 
   const activeWishlistSlug = wishlist?.slug ?? slug;
@@ -52,36 +46,11 @@ function WishlistPage() {
   const wishlistVisibility = wishlist?.visibility ?? null;
   const availableCount = gifts.filter((gift) => !gift.isReserved).length;
 
-  useEffect(() => {
-    if (!slug) {
-      return;
-    }
-
-    const channel = createWishlistChannel(slug, () => {
-      void loadWishlist();
-      setLiveAnnouncement("The wishlist was updated by another guest.");
-    });
-
-    realtimeChannelRef.current = channel;
-
-    channel.subscribe((status) => {
-      if (status === "CHANNEL_ERROR") {
-        console.error(`Could not connect to live updates for ${slug}.`);
-      }
-
-      if (status === "TIMED_OUT") {
-        console.error(`Live update connection timed out for ${slug}.`);
-      }
-    });
-
-    return () => {
-      if (realtimeChannelRef.current === channel) {
-        realtimeChannelRef.current = null;
-      }
-
-      void supabase.removeChannel(channel);
-    };
-  }, [loadWishlist, slug]);
+  const handleWishlistChanged = useCallback(() => {
+    void loadWishlist();
+    setLiveAnnouncement("The wishlist was updated by another guest.");
+  }, [loadWishlist]);
+  const notifyOtherVisitors = useWishlistRealtime(slug, handleWishlistChanged);
 
   useEffect(() => {
     const handleWindowFocus = () => {
@@ -144,23 +113,6 @@ function WishlistPage() {
     setDialogError(null);
     setSelectedGift(gift);
   };
-
-  const notifyOtherVisitors = useCallback(async () => {
-    const channel = realtimeChannelRef.current;
-
-    if (!channel) {
-      return;
-    }
-
-    try {
-      await broadcastWishlistChange(channel);
-    } catch (broadcastError) {
-      console.error(
-        `Could not broadcast an update for ${slug}:`,
-        broadcastError,
-      );
-    }
-  }, [slug]);
 
   const celebrateReservation = useCallback(() => {
     if (wishlistTheme !== "bubblegum") {
