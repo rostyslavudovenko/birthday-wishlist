@@ -7,13 +7,7 @@ import MacWindow from "../components/MacWindow";
 import ReservationDialog from "../components/ReservationDialog";
 import { useWishlistData } from "../hooks/useWishlistData";
 import { useWishlistRealtime } from "../hooks/useWishlistRealtime";
-import {
-  releaseGift as releaseGiftRequest,
-  reserveGift as reserveGiftRequest,
-} from "../services/gifts";
-import { updateCachedWishlistGifts } from "../services/wishlistCache";
-import type { Gift } from "../types/gift";
-import { getVisitorToken, saveReservationIds } from "../utils/storage";
+import { useWishlistReservations } from "../hooks/useWishlistReservations";
 
 function WishlistPage() {
   const { slug = "" } = useParams();
@@ -29,13 +23,8 @@ function WishlistPage() {
     loadWishlist,
     retryLoading,
   } = useWishlistData(slug);
-  const [selectedGift, setSelectedGift] = useState<Gift | null>(null);
-  const [visitorToken] = useState(() => getVisitorToken());
-  const [updatingGiftId, setUpdatingGiftId] = useState<number | null>(null);
-  const [dialogError, setDialogError] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
   const [showCandyBurst, setShowCandyBurst] = useState(false);
-
   const candyBurstTimerRef = useRef<number | null>(null);
 
   const activeWishlistSlug = wishlist?.slug ?? slug;
@@ -96,24 +85,6 @@ function WishlistPage() {
     };
   }, []);
 
-  const closeReservationDialog = useCallback(() => {
-    if (updatingGiftId !== null) {
-      return;
-    }
-
-    setSelectedGift(null);
-    setDialogError(null);
-  }, [updatingGiftId]);
-
-  const openReservationDialog = (gift: Gift) => {
-    if (gift.isReserved || updatingGiftId !== null) {
-      return;
-    }
-
-    setDialogError(null);
-    setSelectedGift(gift);
-  };
-
   const celebrateReservation = useCallback(() => {
     if (wishlistTheme !== "bubblegum") {
       return;
@@ -130,116 +101,23 @@ function WishlistPage() {
     }, 2000);
   }, [wishlistTheme]);
 
-  const reserveGift = async (name: string) => {
-    const giftId = selectedGift?.id;
-
-    if (giftId === undefined || !activeWishlistSlug) {
-      return;
-    }
-
-    setUpdatingGiftId(giftId);
-    setDialogError(null);
-
-    try {
-      const wasReserved = await reserveGiftRequest(
-        activeWishlistSlug,
-        giftId,
-        name,
-        visitorToken,
-      );
-
-      if (!wasReserved) {
-        setDialogError(
-          "Someone has already reserved this gift. The wishlist has been refreshed.",
-        );
-        await loadWishlist();
-        return;
-      }
-
-      setReservationIds((currentIds) => {
-        const nextIds = currentIds.includes(giftId)
-          ? currentIds
-          : [...currentIds, giftId];
-        saveReservationIds(activeWishlistSlug, nextIds);
-        return nextIds;
-      });
-
-      setGifts((currentGifts) => {
-        const nextGifts = currentGifts.map((gift) =>
-          gift.id === giftId
-            ? {
-                ...gift,
-                isReserved: true,
-              }
-            : gift,
-        );
-
-        updateCachedWishlistGifts(activeWishlistSlug, nextGifts);
-        return nextGifts;
-      });
-
-      setSelectedGift(null);
-      celebrateReservation();
-      await notifyOtherVisitors();
-    } catch (reservationError) {
-      console.error("Could not reserve gift:", reservationError);
-      setDialogError("The gift could not be reserved. Please try again.");
-    } finally {
-      setUpdatingGiftId(null);
-    }
-  };
-
-  const releaseGift = async (giftId: number) => {
-    if (!activeWishlistSlug) {
-      return;
-    }
-
-    setUpdatingGiftId(giftId);
-    setPageError(null);
-
-    try {
-      const wasReleased = await releaseGiftRequest(
-        activeWishlistSlug,
-        giftId,
-        visitorToken,
-      );
-
-      if (!wasReleased) {
-        setPageError(
-          "This reservation could not be released. It may belong to another browser.",
-        );
-        await loadWishlist();
-        return;
-      }
-
-      setReservationIds((currentIds) => {
-        const nextIds = currentIds.filter((currentId) => currentId !== giftId);
-        saveReservationIds(activeWishlistSlug, nextIds);
-        return nextIds;
-      });
-
-      setGifts((currentGifts) => {
-        const nextGifts = currentGifts.map((gift) =>
-          gift.id === giftId
-            ? {
-                ...gift,
-                isReserved: false,
-              }
-            : gift,
-        );
-
-        updateCachedWishlistGifts(activeWishlistSlug, nextGifts);
-        return nextGifts;
-      });
-
-      await notifyOtherVisitors();
-    } catch (releaseError) {
-      console.error("Could not release gift:", releaseError);
-      setPageError("The reservation could not be released. Please try again.");
-    } finally {
-      setUpdatingGiftId(null);
-    }
-  };
+  const {
+    selectedGift,
+    updatingGiftId,
+    dialogError,
+    openReservationDialog,
+    closeReservationDialog,
+    reserveGift,
+    releaseGift,
+  } = useWishlistReservations({
+    activeWishlistSlug,
+    setGifts,
+    setReservationIds,
+    setPageError,
+    loadWishlist,
+    notifyOtherVisitors,
+    celebrateReservation,
+  });
 
   if (isLoading) {
     return (
@@ -248,7 +126,6 @@ function WishlistPage() {
           <div className="sr-only" aria-live="polite" aria-atomic="true">
             {liveAnnouncement}
           </div>
-
           <MacWindow title="Opening Wishlist">
             <div className="wishlist-content">
               <div className="state-window" role="status">
@@ -273,7 +150,6 @@ function WishlistPage() {
           <div className="sr-only" aria-live="polite" aria-atomic="true">
             {liveAnnouncement}
           </div>
-
           <MacWindow
             title={hasLoadingError ? "Wishlist Error" : "Wishlist Not Found"}
           >
@@ -290,7 +166,6 @@ function WishlistPage() {
                   </button>
                 </div>
               )}
-
               <div className="not-found-content">
                 <span className="not-found-icon" aria-hidden="true">
                   {hasLoadingError ? "!" : "?"}
@@ -325,30 +200,25 @@ function WishlistPage() {
         <div className="sr-only" aria-live="polite" aria-atomic="true">
           {liveAnnouncement}
         </div>
-
         <MacWindow title={wishlistTitle}>
           <div className="wishlist-content">
             <nav className="page-navigation" aria-label="Page navigation">
               <Link className="back-link" to="/">
                 ← Wishlist directory
               </Link>
-
               {wishlistVisibility === "unlisted" && (
                 <span className="privacy-label">Unlisted</span>
               )}
             </nav>
-
             <section className="intro">
               <div className="intro-icon" aria-hidden="true">
                 {wishlistIcon}
               </div>
-
               <div>
                 <h2>{wishlistTitle}</h2>
                 <p>{wishlistDescription}</p>
               </div>
             </section>
-
             {pageError && (
               <div className="notice notice--error" role="alert">
                 <span>{pageError}</span>
@@ -361,7 +231,6 @@ function WishlistPage() {
                 </button>
               </div>
             )}
-
             {gifts.length > 0 && (
               <div className="toolbar" aria-label="Wishlist summary">
                 <span>
@@ -373,7 +242,6 @@ function WishlistPage() {
                 </span>
               </div>
             )}
-
             {gifts.length === 0 && !pageError && (
               <div className="state-window">
                 <span className="state-icon" aria-hidden="true">
@@ -382,7 +250,6 @@ function WishlistPage() {
                 <p>No gifts have been added to this wishlist yet.</p>
               </div>
             )}
-
             {gifts.length > 0 && (
               <section
                 className="gift-grid"
@@ -400,11 +267,9 @@ function WishlistPage() {
                 ))}
               </section>
             )}
-
             <AppFooter />
           </div>
         </MacWindow>
-
         {selectedGift !== null && (
           <ReservationDialog
             gift={selectedGift}
@@ -414,7 +279,6 @@ function WishlistPage() {
             onConfirm={reserveGift}
           />
         )}
-
         {showCandyBurst && <CandyBurst />}
       </main>
     </div>
